@@ -352,6 +352,7 @@ VERIFICATION ADDENDUM — 2026-12-16
 - Amendment 9: the user approved public API redaction. List/detail responses were verified to omit payloads and show only URL scheme and host.
 - Prisma migration `20261216000000_ai_operations` was applied; Prisma reports the database schema is up to date.
 - The deployed API health check, worker heartbeat, dashboard data, live delivery cases, and DeliveryAttempt table shape are verified; see README.md “Verification Status” for results.
+- Webhook.site received the dummy notification with HTTP 200; its `Idempotency-Key` header matched the created notification ID.
 - Live AI analysis is disabled because Render has no LLM_API_KEY. No Langfuse keys are configured, so tracing is disabled.
 - MCP tool implementation is present, but local MCP Inspector validation was not completed because this session could not access Docker Desktop's named pipe. The production Redis is internal to Render.
 - No AWS deployment or verification is supported by the repository.
