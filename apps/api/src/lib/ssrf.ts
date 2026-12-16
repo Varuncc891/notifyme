@@ -3,12 +3,6 @@ import https from "node:https";
 import ipaddr from "ipaddr.js";
 import { config } from "../config";
 
-const blockedV4: Array<[string, number]> = [
-  ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8],
-  ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.168.0.0", 16],
-];
-const blockedV6: Array<[string, number]> = [["::1", 128], ["fc00::", 7], ["fe80::", 10], ["::", 128]];
-
 export class SsrfBlockedError extends Error {
   readonly code = "ERR_SSRF_BLOCKED";
   constructor() { super("Webhook target resolved to a blocked IP address"); this.name = "SsrfBlockedError"; }
@@ -20,8 +14,7 @@ export function isBlockedIp(address: string): boolean {
   if (parsed.kind() === "ipv6" && (parsed as ipaddr.IPv6).isIPv4MappedAddress()) {
     return isBlockedIp((parsed as ipaddr.IPv6).toIPv4Address().toString());
   }
-  if (parsed.kind() === "ipv4") return blockedV4.some(([base, prefix]) => (parsed as ipaddr.IPv4).match(ipaddr.parse(base), prefix));
-  return blockedV6.some(([base, prefix]) => (parsed as ipaddr.IPv6).match(ipaddr.parse(base), prefix));
+  return parsed.range() !== "unicast";
 }
 
 export function assertPublicWebhookTarget(url: URL): void {

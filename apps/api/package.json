@@ -10,6 +10,7 @@
     "start": "node dist/index.js",
     "start:all": "node dist/start-all.js",
     "start:worker": "node dist/worker.js",
+    "mcp": "node dist/mcp/server.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
@@ -18,13 +19,16 @@
   "license": "ISC",
   "packageManager": "pnpm@10.34.1",
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@prisma/client": "^6.19.3",
     "axios": "^1.18.0",
     "bullmq": "^5.77.6",
     "cors": "^2.8.6",
     "dotenv": "^17.4.2",
     "express": "^5.2.1",
+    "express-rate-limit": "^8.7.6",
     "ioredis": "^5.11.0",
+    "langfuse": "^3.39.2",
     "ipaddr.js": "^2.5.0",
     "pino": "^10.4.0",
     "prisma": "^6.19.3"

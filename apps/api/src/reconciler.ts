@@ -15,7 +15,7 @@ export async function reconcileOnce() {
     const now = Date.now();
     const rows = await prisma.notification.findMany({
       where: { OR: [
-        { status: NotificationStatus.PENDING, createdAt: { lt: new Date(now - 120_000) } },
+        { status: NotificationStatus.PENDING, updatedAt: { lt: new Date(now - 120_000) } },
         { status: NotificationStatus.PROCESSING, updatedAt: { lt: new Date(now - 600_000) } },
       ] }, take: 100, orderBy: { createdAt: "asc" },
     });

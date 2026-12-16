@@ -16,11 +16,35 @@ model Notification {
   retries   Int                @default(0)
   lastError String?
   httpStatus Int?
+  cycle Int @default(1)
+  replayOfId String?
   createdAt DateTime           @default(now())
   updatedAt DateTime           @updatedAt
+  replayOf Notification? @relation("NotificationReplay", fields: [replayOfId], references: [id], onDelete: SetNull)
+  replays Notification[] @relation("NotificationReplay")
+  deliveryAttempts DeliveryAttempt[]
 
   @@index([status, createdAt])
   @@index([createdAt])
+  @@index([replayOfId])
+}
+
+model DeliveryAttempt {
+  id String @id @default(uuid()) @db.Text
+  notificationId String @db.Text
+  notification Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+  cycle Int @default(1)
+  attempt Int
+  host String @db.VarChar(255)
+  status NotificationStatus
+  category String?
+  httpStatus Int?
+  durationMs Int
+  startedAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([notificationId, cycle, attempt])
+  @@index([host, createdAt])
 }
 
 enum NotificationStatus {

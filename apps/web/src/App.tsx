@@ -10,10 +10,12 @@ interface Notification {
   httpStatus: number | null;
   retries: number;
   lastError: string | null;
+  cycle: number;
   createdAt: string;
 }
 
-interface Metrics { queue: { waiting: number; active: number; delayed: number }; database: Record<"PENDING" | "PROCESSING" | "SUCCESS" | "FAILED", number> }
+interface Metrics { queue: { waiting: number; active: number; delayed: number }; database: Record<"PENDING" | "PROCESSING" | "SUCCESS" | "FAILED", number>; worker?: { heartbeatAgeMs: number | null } }
+interface FailureAnalysis { summary: string; likelyCauses: string[]; recommendedActions: string[]; confidence: "low" | "medium" | "high" }
 interface PageResult { data: Notification[]; page: number; limit: number; total: number; totalPages: number }
 
 function getStatusColor(status: string) {
@@ -38,11 +40,29 @@ function App() {
   const [totalPages, setTotalPages] = useState(0);
   const [statusFilter, setStatusFilter] = useState("");
   const [formError, setFormError] = useState("");
+  const [analyzingId, setAnalyzingId] = useState<string | null>(null);
+  const [analysis, setAnalysis] = useState<{ id: string; result: FailureAnalysis; cached: boolean } | null>(null);
+  const [analysisError, setAnalysisError] = useState("");
 
   const [metrics, setMetrics] = useState<Metrics>({
     queue: { waiting: 0, active: 0, delayed: 0 },
     database: { PENDING: 0, PROCESSING: 0, SUCCESS: 0, FAILED: 0 },
+    worker: { heartbeatAgeMs: null },
   });
+
+  const analyzeNotification = async (id: string) => {
+    setAnalyzingId(id);
+    setAnalysisError("");
+    setAnalysis(null);
+    try {
+      const response = await axios.post(`${API_URL}/analyze`, { id });
+      setAnalysis({ id, result: response.data.analysis, cached: response.data.cached });
+    } catch (error) {
+      setAnalysisError(axios.isAxiosError(error) ? error.response?.data?.message ?? "Failure analysis failed" : "Failure analysis failed");
+    } finally {
+      setAnalyzingId(null);
+    }
+  };
 
   const fetchNotifications = async () => {
     try {
@@ -179,6 +199,7 @@ function App() {
       </div>
       <div style={{ display: "flex", gap: 12, marginBottom: 24 }}>
         {(["PENDING", "PROCESSING", "SUCCESS"] as const).map((status) => <div key={status} style={{ background: "#111", padding: 12, borderRadius: 8 }}>{status}: {metrics.database[status]}</div>)}
+        <div style={{ background: "#111", padding: 12, borderRadius: 8 }}>Worker heartbeat: {metrics.worker?.heartbeatAgeMs == null ? "unknown" : `${Math.round(metrics.worker.heartbeatAgeMs / 1000)}s ago`}</div>
       </div>
 
       <div
@@ -250,6 +271,15 @@ function App() {
         }}
       >
         <h2>Notifications</h2>
+        <p style={{ color: "#9ca3af" }}>Webhook URLs show only scheme and hostname. Payloads are hidden after creation.</p>
+        {analysisError && <p role="alert" style={{ color: "#ef4444" }}>{analysisError}</p>}
+        {analysis && <section aria-live="polite" style={{ border: "1px solid #374151", borderRadius: 8, padding: 16, marginBottom: 16 }}>
+          <h3>Failure analysis · {analysis.cached ? "cached" : "new"}</h3>
+          <p>{analysis.result.summary}</p>
+          <strong>Likely causes</strong><ul>{analysis.result.likelyCauses.map((cause) => <li key={cause}>{cause}</li>)}</ul>
+          <strong>Recommended actions</strong><ul>{analysis.result.recommendedActions.map((action) => <li key={action}>{action}</li>)}</ul>
+          <p>Confidence: {analysis.result.confidence}</p>
+        </section>}
         <label>Status filter <select value={statusFilter} onChange={(event) => { setStatusFilter(event.target.value); setPage(1); }}><option value="">All</option><option>PENDING</option><option>PROCESSING</option><option>SUCCESS</option><option>FAILED</option></select></label>
 
         <table
@@ -262,10 +292,12 @@ function App() {
             <tr>
               <th>Status</th>
               <th>Retries</th>
+              <th>Cycle</th>
               <th>URL</th>
               <th>Error</th>
               <th>HTTP</th>
               <th>Created</th>
+              <th>Actions</th>
             </tr>
           </thead>
 
@@ -289,6 +321,7 @@ function App() {
                 </td>
 
                 <td>{notification.retries}</td>
+                <td>{notification.cycle}</td>
 
                 <td>{notification.url}</td>
 
@@ -302,6 +335,7 @@ function App() {
                     notification.createdAt
                   ).toLocaleString()}
                 </td>
+                <td>{notification.status === "FAILED" && <button disabled={analyzingId !== null} onClick={() => void analyzeNotification(notification.id)}>{analyzingId === notification.id ? "Analyzing…" : "Analyze"}</button>}</td>
               </tr>
             ))}
           </tbody>

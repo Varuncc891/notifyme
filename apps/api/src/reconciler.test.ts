@@ -23,5 +23,12 @@ describe("reconciler", () => {
     mocks.findMany.mockResolvedValue([{ id: "active" }]); mocks.getJob.mockResolvedValue({ getState: async () => "active" });
     await reconcileOnce(); expect(mocks.update).not.toHaveBeenCalled(); expect(mocks.enqueue).not.toHaveBeenCalled();
   });
+  it("uses updatedAt for the stale PENDING threshold", async () => {
+    mocks.findMany.mockResolvedValue([]);
+    await reconcileOnce();
+    expect(mocks.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { OR: expect.arrayContaining([expect.objectContaining({ status: "PENDING", updatedAt: { lt: expect.any(Date) } })]) },
+    }));
+  });
   afterAll(() => stopReconciler());
 });

@@ -102,7 +102,7 @@ The `getJob` check matters because BullMQ ignores `add()` for a retained job id,
 ### SSRF protection
 - Creation does a syntax check only (HTTPS, hostname present, IP literals in blocked ranges rejected).
 - Enforcement happens at delivery: IP literals are validated directly, and hostnames go through a custom `lookup` on the `https.Agent` that checks every resolved address against the block list before connecting. SNI and certificate validation still use the hostname.
-- Blocked ranges: `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.168.0.0/16`, `::1/128`, `::/128`, `fc00::/7`, `fe80::/10`, and IPv4-mapped IPv6 (the embedded IPv4 address is checked).
+- Only addresses classified as `unicast` by ipaddr.js are allowed. IPv4-mapped IPv6 addresses are classified using the embedded IPv4 address. This also rejects reserved, multicast, carrier-grade NAT, 6to4, Teredo, and NAT64 ranges.
 - Redirects are disabled and environment proxies are ignored (`maxRedirects: 0`, `proxy: false`).
 - `ALLOW_PRIVATE_WEBHOOK_TARGETS=true` skips the check for local development, and is ignored when `NODE_ENV=production`.
 
@@ -113,10 +113,17 @@ The `getJob` check matters because BullMQ ignores `add()` for a retained job id,
 API and worker handle both `SIGTERM` and `SIGINT` once. A 10 second safety timer starts first, then the reconciler is stopped, then the worker/server, queue, Prisma and Redis are closed.
 
 ### Observability
-`/metrics` returns BullMQ gauges and Postgres status totals, `/health` supports platform health checks, and pino logs carry `jobId`, `notificationId` and `attempt`.
+`/metrics` returns BullMQ gauges, Postgres status totals, and `worker.heartbeatAgeMs` (null when the worker heartbeat is missing). `/health` supports platform health checks and remains independent of the worker heartbeat. Pino logs carry `jobId`, `notificationId` and `attempt`.
 
 ### Dashboard
-Create form (shows API validation errors), paginated notifications table with status filter, status badges, retry counts, error category and HTTP status, queue gauges and database totals.
+Create form (shows API validation errors), paginated notifications table with status filter, status badges, retry counts, cycle, error category and HTTP status, queue gauges, database totals, worker heartbeat, and failure analysis for FAILED notifications. Public list/detail responses omit payloads and show only the URL scheme and host.
+
+### AI operations and MCP
+The `/analyze` endpoint is opt-in (`AI_ENABLED=true`), rate-limited, and accepts only FAILED notification IDs. It sends sanitized host, status, delivery categories, HTTP statuses, durations, and counts to the configured OpenAI-compatible model endpoint. It never sends payloads, URL paths, headers, or credentials. Results are schema-validated and cached in Redis for 24 hours under a cycle/update-specific key; Redis failure skips caching. Langfuse tracing is best effort and disabled when keys are absent.
+
+Delivery attempts are stored separately from notification payloads and include host, category, status, HTTP status, duration, cycle, and attempt number. Optional worker pruning is controlled by `RETENTION_DAYS` (default `0`, disabled); when enabled it removes old attempt history and terminal notifications.
+
+The MCP server runs locally over stdio (`pnpm --filter api mcp`) and is not hosted. It exposes six summary, metrics, attempt-history, retry, and replay tools. The agent reads delivery-attempt history, not raw logs. MCP tools never return payloads or URL paths. The production Render Redis is internal and cannot be reached from a local MCP client; use a local Docker Postgres/Redis setup.
 
 ---
 
@@ -150,10 +157,14 @@ Prisma model `Notification`:
 | retries | Int | Attempts completed so far (default 0) |
 | lastError | String? | Sanitized error category only |
 | httpStatus | Int? | Last HTTP status, when the failure was an HTTP response |
+| cycle | Int | Retry/replay cycle (default 1) |
+| replayOfId | String? | Self-reference to the source notification for replayed rows |
 | createdAt | DateTime | Creation time |
 | updatedAt | DateTime | Last state change |
 
 Indexes: `(status, createdAt)` for dashboard queries and the reconciler, and `(createdAt)` for pagination.
+
+`DeliveryAttempt` stores cycle, attempt number, destination host, status, error category, HTTP status, duration, and timestamps. It intentionally stores no payload, headers, or URL path. Its indexes support per-notification cycle history and host-level aggregates.
 
 ---
 
@@ -166,6 +177,9 @@ Indexes: `(status, createdAt)` for dashboard queries and the reconciler, and `(c
 | GET | `/notifications` | Paginated list: `?status=&page=&limit=` (default limit 20, max 100) |
 | GET | `/notifications/:id` | Single notification, `404` if not found |
 | GET | `/metrics` | Queue gauges and database status totals |
+| POST | `/analyze` | Rate-limited failure analysis for a FAILED notification; opt-in through `AI_ENABLED` |
+
+Notification list and detail responses omit `payload` and return only the target URL's scheme and host. Notification creation still returns the created row for compatibility with the existing API.
 
 ### Create a notification
 
@@ -196,7 +210,8 @@ POST /notifications
 ```json
 {
   "queue":    { "waiting": 0, "active": 0, "delayed": 0 },
-  "database": { "PENDING": 0, "PROCESSING": 0, "SUCCESS": 0, "FAILED": 0 }
+  "database": { "PENDING": 0, "PROCESSING": 0, "SUCCESS": 0, "FAILED": 0 },
+  "worker":   { "heartbeatAgeMs": null }
 }
 ```
 
@@ -217,6 +232,12 @@ Copy `apps/api/.env.example` and `apps/web/.env.example` to local env files and 
 | `REDIS_HOST` / `REDIS_PORT` / `REDIS_PASSWORD` / `REDIS_TLS` | API, worker | Alternative to `REDIS_URL` |
 | `NODE_ENV` | API, worker | Production behaviour |
 | `ALLOW_PRIVATE_WEBHOOK_TARGETS` | Worker | Dev-only SSRF toggle |
+| `WORKER_CONCURRENCY` | Worker | Parallel delivery limit (default 5) |
+| `RETENTION_DAYS` | Worker | Prune old attempts and terminal notifications; 0 disables pruning |
+| `CORS_ORIGIN` | API | Allowed dashboard origin |
+| `AI_ENABLED` | API | Enables failure analysis only when `true` |
+| `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY` | API | OpenAI-compatible model endpoint, model name, and secret key |
+| `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_BASEURL` | API | Optional Langfuse v3 tracing credentials and endpoint |
 | `LOG_LEVEL` | API, worker | pino log level |
 | `VITE_API_URL` | Web (build time) | Public API base URL, falls back to `http://localhost:3000` |
 
@@ -257,7 +278,7 @@ Vercel and Render both deploy from `main`.
 
 **Vercel.** `vercel.json` at the repository root sets the install command (`pnpm install --frozen-lockfile`), build command (`pnpm --filter web build`) and output directory (`apps/web/dist`). The project's Root Directory must be the repository root with "Include files outside the root directory" enabled. `VITE_API_URL` must point at the Render API URL (no trailing slash) and is inlined at build time, so changing it needs a redeploy.
 
-**Render.** `render.yaml` defines the Key Value instance and the `notifyflow-api` web service (health check path `/health`). Build: `pnpm install --frozen-lockfile && pnpm --filter api exec prisma generate && pnpm --filter api build`. The committed start command is `pnpm --filter api start`, which runs the API only. Render has no free background worker, so to run delivery and the reconciler on the free tier set the start command to `pnpm --filter api start:all`, or run `pnpm --filter api start:worker` as a separate paid worker.
+**Render.** `render.yaml` defines the Key Value instance and the `notifyflow-api` web service (health check path `/health`, Node 22, start command `pnpm --filter api start:all`). The combined supervisor runs API and worker children and exits nonzero if either child dies, allowing Render to restart the service. Render has no free background worker.
 
 **Neon.** Migrations are not run by the Render start command. Apply them manually with the direct (unpooled) connection string:
 
@@ -272,7 +293,7 @@ Neon provides a pooled URL (`DATABASE_URL`, host contains `-pooler`) and a direc
 
 ### Optional: VM hosting
 
-The repo keeps `ecosystem.config.js` (PM2, one instance each for API and worker, `kill_timeout` 15000) and a gated CI deploy job (`DEPLOY_ENABLED == 'true'`) for hosting on a VM such as EC2. If you host this way: enforce IMDSv2, use an Elastic IP so a Redis Cloud allowlist stays valid, use TLS and the `noeviction` policy on Redis, and supply RDS and Redis credentials through environment variables or SSM Parameter Store. The Render and Vercel deployment does not use this path.
+The repo keeps `ecosystem.config.js` as an optional PM2 example for self-managed VM hosting. GitHub Actions CI does not deploy, run migrations, or connect to external services. The repository alone does not verify an AWS EC2/RDS/PM2 deployment.
 
 ---
 
@@ -284,7 +305,7 @@ pnpm --filter api test
 
 The vitest suite runs with no real Redis, database or network. It covers retry classification, delivery configuration, the processor (attempt counting and terminal-state guard), reconciler outcomes, the SSRF block list and lookup callback, and request validation.
 
-GitHub Actions runs on every push and pull request: install, `prisma generate`, API typecheck, web build, and API tests. Vercel and Render deploy automatically from `main`.
+GitHub Actions runs on every push and pull request: install, `prisma generate`, API typecheck, web build, and API tests. The CI workflow does not deploy or connect to live services. Vercel and Render deployment behavior is configured separately by those hosting providers.
 
 ---
 
@@ -301,8 +322,8 @@ GitHub Actions runs on every push and pull request: install, `prisma generate`, 
 - The create endpoint has no inbound idempotency key, so client retries can create duplicates.
 - Webhook requests have no HMAC signature.
 - The API has no authentication. Anyone who can reach it can make the server POST to arbitrary public HTTPS URLs (SSRF protection limits targets to public addresses).
-- CORS is currently open to all origins and should be restricted to the Vercel origin.
-- No outbound rate limiting, manual retry, dead-letter queue or alerting. A `FAILED` notification stays `FAILED` and remains visible in the dashboard.
+- There is no API authentication. Public notification list/detail responses omit payloads and reduce URLs to scheme and host, but notification creation remains public.
+- Notification retry and replay actions are available only through the local MCP server; there is no API authentication layer.
 - Migrations are manual.
 - Free-tier limits apply (sleeping API, non-persistent Redis), see Deployment.
 
