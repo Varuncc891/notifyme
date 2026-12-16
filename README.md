@@ -311,11 +311,26 @@ GitHub Actions runs on every push and pull request: install, `prisma generate`, 
 
 ## Verification Status
 
-- **Verified locally:** a 200 webhook delivery with the `Idempotency-Key` header, and 404 fail-fast.
-- **Unit-tested:** retry classification, processor logic, reconciler outcomes, SSRF block list.
-- **Not yet verified end to end:** the retry path against live 5xx/429/timeout responses, SSRF protection against live bypass attempts (redirects, DNS rebinding), failure injection, and the worker running in the deployed service.
+Verified on 2026-12-16 against the deployed service (`dc97b9f`):
 
----
+- **Neon migrations:** `20261216000000_ai_operations` applied with Prisma; `prisma migrate status` reports the schema is up to date.
+- **Render API and worker:** `/health` returned `{"status":"ok"}`. `/metrics` showed a live worker heartbeat and database totals.
+- **Vercel dashboard:** `https://notifyme-woad.vercel.app/` loaded notification rows and live metrics from the API. The dashboard showed only scheme and hostname for webhook URLs and hid payloads.
+- **Live webhook cases:** `/status/200` succeeded; `/status/404` failed as `HTTP_4XX`; `/status/429` failed after four attempts as `HTTP_4XX`; `/status/500` failed after four attempts as `HTTP_5XX`; `/delay/10` failed after four attempts as `TIMEOUT`; `/status/302` failed without following the redirect; and an `.invalid` host failed as `DNS_FAILURE`. A private HTTPS IP target was rejected before creating a notification.
+- **Attempt storage:** the live 500 case has four `DeliveryAttempt` rows. The production table contains no payload, header, URL, or path columns.
+- **Public API redaction:** list and detail responses omit payloads and reduce webhook URLs to scheme and hostname.
+- **CI:** GitHub Actions run 15 passed for commit `dc97b9f`. The API unit suite passed 71/71 tests; this verification changed documentation only.
+
+Not verified live:
+
+- **Webhook.site idempotency receipt:** the configured delivery header was not observed at a webhook.site inbox.
+- **AI analysis:** `/analyze` returned “AI analysis is disabled.” Render has no `LLM_API_KEY`, so live model, cache-hit, and model-error checks were not possible. Delivery still works with AI disabled.
+- **Langfuse:** tracing code is present and no-ops without credentials; Render has no Langfuse keys, so no live trace was observed. The installed `langfuse` package is v3.39.2. The app reads `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, and `LANGFUSE_BASEURL`, then passes `publicKey`, `secretKey`, and `baseUrl` to the v3 constructor; this SDK build does not read those environment variables itself.
+- **Local MCP Inspector run:** the MCP server implements six tools, but Inspector verification was blocked because this session cannot access Docker Desktop’s named pipe. The production Redis is internal to Render and is not reachable from the local machine.
+- **Vercel account settings:** the public site works, but the signed-in Vercel dashboard account showed a 404 for this project, so its environment-variable names and deployed commit could not be read there.
+- **AWS:** the repository contains an optional PM2 example only. There is no evidence of an EC2/RDS/PM2 deployment, and no AWS verification run was performed.
+
+The separate “NotifyFlow v5” document named in the takeover brief was not present. Phase-specific names for phases 0–13 and the original section 15 checklist therefore cannot be independently reconstructed from the pasted brief alone.
 
 ## Known Limitations
 
@@ -366,3 +381,4 @@ GitHub Actions runs on every push and pull request: install, `prisma generate`, 
 ### History
 
 ![History](docs/screenshots/history.png)
+
