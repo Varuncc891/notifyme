@@ -323,7 +323,7 @@ Verified on 2026-12-16 against the deployed service (`dc97b9f`):
 
 Not verified live:
 
-- **Webhook.site idempotency receipt:** the configured delivery header was not observed at a webhook.site inbox.
+- **Webhook.site idempotency receipt:** verified 2026-12-16. A dummy notification delivered with HTTP 200; webhook.site recorded an `Idempotency-Key` equal to the notification ID.
 - **AI analysis:** `/analyze` returned “AI analysis is disabled.” Render has no `LLM_API_KEY`, so live model, cache-hit, and model-error checks were not possible. Delivery still works with AI disabled.
 - **Langfuse:** tracing code is present and no-ops without credentials; Render has no Langfuse keys, so no live trace was observed. The installed `langfuse` package is v3.39.2. The app reads `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, and `LANGFUSE_BASEURL`, then passes `publicKey`, `secretKey`, and `baseUrl` to the v3 constructor; this SDK build does not read those environment variables itself.
 - **Local MCP Inspector run:** the MCP server implements six tools, but Inspector verification was blocked because this session cannot access Docker Desktop’s named pipe. The production Redis is internal to Render and is not reachable from the local machine.
